@@ -209,7 +209,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(3, minmax(85px, 120px));
+      grid-template-columns: repeat(3, minmax(0, 120px));
       gap: 12px;
       width: 100%;
       justify-content: center;
@@ -222,11 +222,23 @@
       aspect-ratio: 3 / 4;
       perspective: 800px;
       cursor: pointer;
+      background: none;
+      border: none;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+      font-weight: inherit;
+    }
+    button.card:hover:not(:disabled),
+    button.card:disabled {
+      background: none;
+      opacity: 1;
     }
     .card.flipped {
       cursor: default;
     }
     .card-inner {
+      display: block;
       position: relative;
       width: 100%;
       height: 100%;
@@ -298,11 +310,11 @@
 </head>
 <body>
   <h1>হুইল ঘোরান এবং বন্ধুকে খুঁজুন</h1>
-  <div class="subtitle">১ম চেষ্টায় ১০০ পয়েন্ট — প্রতি অতিরিক্ত চেষ্টায় ১০ কমে ৯ম চেষ্টায় ০ পয়েন্ট</div>
+  <div class="subtitle" id="rules">১ম চেষ্টায় ১০০ পয়েন্ট — প্রতি অতিরিক্ত চেষ্টায় ১০ কমে ৯ম চেষ্টায় ০ পয়েন্ট</div>
 
   <div class="top-bar">
     <div class="csv-note" id="csvStatus">friends.csv থেকে ডেটা লোড হচ্ছে...</div>
-    <button onclick="resetRound()">নতুন রাউন্ড রিসেট করুন</button>
+    <button id="resetBtn" onclick="resetRound()">নতুন রাউন্ড রিসেট করুন</button>
   </div>
 
   <div class="main-layout">
@@ -328,12 +340,12 @@
       </div>
 
       <div class="stats">
-        <span>চেষ্টা: <strong id="attemptCount">0</strong> / 9</span>
+        <span>চেষ্টা: <strong id="attemptCount">0</strong> / <strong id="maxCount">9</strong></span>
         <span>বাকি: <strong id="remainingCount">9</strong></span>
         <span class="score-pill">স্কোর: <strong id="scoreCount">0</strong></span>
       </div>
 
-      <div class="status" id="status">ধাপ ১-এ হুইল ঘোরানোর পর কার্ডগুলো আনলক হবে।</div>
+      <div class="status" id="status" aria-live="polite">ধাপ ১-এ হুইল ঘোরানোর পর কার্ডগুলো আনলক হবে।</div>
       <div class="grid locked" id="grid"></div>
     </div>
   </div>
@@ -354,9 +366,12 @@
     let gameActive = false;
     let attempts = 0;
     let score = 0;
-    const maxAttempts = 9;
+    const maxSlices = 9;
+    let maxAttempts = maxSlices; // বন্ধু ৯ জনের কম হলে কমে যায়
 
     function calculateWinScore(attemptNumber) {
+      // শেষ কার্ডটি নিশ্চিত উত্তর, তাই শেষ চেষ্টায় ০ পয়েন্ট
+      if (attemptNumber >= maxAttempts) return 0;
       return Math.max(0, 100 - (attemptNumber - 1) * 10);
     }
 
@@ -370,43 +385,79 @@
     }
 
     function normalizeImagePath(rawImg) {
-      const cleaned = rawImg.trim().replace(/^["']|["']$/g, "").replace(/^(\.\/|\/)/, "");
-      return `./${cleaned}`;
+      const cleaned = rawImg.trim();
+      if (!cleaned) return "";
+      if (/^(https?:|data:)/i.test(cleaned)) return cleaned;
+      return `./${cleaned.replace(/^(\.\/|\/)+/, "")}`;
     }
 
     function getFallbackImg(name) {
       return `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(name)}`;
     }
 
+    function splitCSVLine(line, separator) {
+      const fields = [];
+      let field = "";
+      let quoted = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (quoted && line[i + 1] === '"') { field += '"'; i++; }
+          else if (quoted) quoted = false;
+          else if (!field.trim()) { field = ""; quoted = true; }
+          else field += ch;
+        } else if (ch === separator && !quoted) {
+          fields.push(field.trim());
+          field = "";
+        } else {
+          field += ch;
+        }
+      }
+      fields.push(field.trim());
+      return fields;
+    }
+
     function parseCSVText(csvText) {
       // Remove UTF-8 BOM if Excel/Notepad added one
-      const cleanText = csvText.replace(/^\uFEFF/, "");
-      const lines = cleanText
+      const lines = csvText.replace(/^\uFEFF/, "")
         .split(/\r?\n/)
         .map(line => line.trim())
         .filter(Boolean);
+      if (lines.length === 0) return [];
 
+      // Detect comma, semicolon, or tab once, from the first line
+      const separator = ["\t", ";", ","].find(sep => lines[0].includes(sep)) || ",";
+      const seen = new Set();
       const parsed = [];
       lines.forEach((line, index) => {
-        // Supports comma, semicolon, or tab separated CSVs
-        const separator = line.includes(",") ? "," : (line.includes(";") ? ";" : "\t");
-        const parts = line.split(separator);
-        if (parts.length >= 2) {
-          const name = parts[0].trim().replace(/^["']|["']$/g, "");
-          const img = normalizeImagePath(parts[1]);
-          if (index === 0 && name.toLowerCase() === "name") return;
-          if (name) parsed.push({ name, img });
-        }
+        const [name, rawImg = ""] = splitCSVLine(line, separator);
+        if (!name || (index === 0 && name.toLowerCase() === "name")) return;
+        const key = name.normalize("NFC").toLowerCase();
+        if (seen.has(key)) return; // একই নাম দুইবার নয়
+        seen.add(key);
+        parsed.push({ name, img: normalizeImagePath(rawImg) });
       });
       return parsed;
     }
 
-    function buildNinePool(sourceList) {
-      const pool = [];
-      for (let i = 0; i < 9; i++) {
-        pool.push({ ...sourceList[i % sourceList.length] });
-      }
-      return pool;
+    function createFriendImage(friend) {
+      const img = document.createElement("img");
+      const fallback = getFallbackImg(friend.name);
+      img.alt = friend.name;
+      img.onerror = () => { img.onerror = null; img.src = fallback; };
+      img.src = friend.img || fallback;
+      return img;
+    }
+
+    function createDiv(className, text) {
+      const el = document.createElement("div");
+      el.className = className;
+      el.textContent = text;
+      return el;
+    }
+
+    function n2bn(num) {
+      return String(num).replace(/\d/g, d => "০১২৩৪৫৬৭৮৯"[d]);
     }
 
     async function loadCSVFile() {
@@ -419,34 +470,32 @@
         const rawCSV = await response.text();
         const parsed = parseCSVText(rawCSV);
 
-        if (parsed.length === 0) {
-          throw new Error("friends.csv খালি অথবা ফরম্যাট ঠিক নেই (name,image.jpg হতে হবে)");
+        if (parsed.length < 2) {
+          throw new Error("friends.csv-তে অন্তত ২টি আলাদা নাম লাগবে (name,image.jpg)");
         }
 
         allFriends = parsed;
+        maxAttempts = Math.min(maxSlices, allFriends.length);
+        const n = n2bn(maxAttempts);
+        document.getElementById("maxCount").textContent = maxAttempts;
+        document.getElementById("rules").textContent =
+          `১ম চেষ্টায় ১০০ পয়েন্ট — প্রতি অতিরিক্ত চেষ্টায় ১০ কমে, শেষ (${n} নম্বর) চেষ্টায় ০ পয়েন্ট`;
         statusNote.innerHTML = `<strong>friends.csv</strong> থেকে <strong>${allFriends.length} জন</strong> বন্ধুর নাম লোড হয়েছে`;
         resetRound();
       } catch (err) {
-        statusNote.innerHTML = `⚠️ ত্রুটি: ${err.message}`;
+        const hint = location.protocol === "file:" ? " — ফাইলটি সরাসরি না খুলে লোকাল সার্ভার দিয়ে চালান" : "";
+        statusNote.textContent = `⚠️ ত্রুটি: ${err.message}${hint}`;
         document.getElementById("spinBtn").disabled = true;
       }
     }
 
     function renderWheelResult(friend, spinningText = null) {
       const box = document.getElementById("wheelResult");
-      if (spinningText) {
-        box.innerHTML = `<div class="wheel-result-hint">${spinningText}</div>`;
+      if (spinningText || !friend) {
+        box.replaceChildren(createDiv("wheel-result-hint", spinningText || "হুইল থামার পর নির্বাচিত বন্ধুর ছবি এখানে দেখাবে"));
         return;
       }
-      if (!friend) {
-        box.innerHTML = `<div class="wheel-result-hint">হুইল থামার পর নির্বাচিত বন্ধুর ছবি এখানে দেখাবে</div>`;
-        return;
-      }
-      const fallback = getFallbackImg(friend.name);
-      box.innerHTML = `
-        <img src="${friend.img}" onerror="this.onerror=null; this.src='${fallback}';" alt="${friend.name}" />
-        <div class="wheel-result-name">${friend.name}</div>
-      `;
+      box.replaceChildren(createFriendImage(friend), createDiv("wheel-result-name", friend.name));
     }
 
     function drawWheel() {
@@ -456,7 +505,7 @@
       const size = canvas.width;
       const center = size / 2;
       const radius = center - 6;
-      const sliceAngle = (2 * Math.PI) / 9;
+      const sliceAngle = (2 * Math.PI) / wheelFriends.length;
 
       ctx.clearRect(0, 0, size, size);
 
@@ -495,7 +544,7 @@
     }
 
     function spinWheel() {
-      if (isSpinning || wheelFriends.length === 0) return;
+      if (isSpinning || gameActive || wheelFriends.length === 0) return;
       isSpinning = true;
       gameActive = false;
       attempts = 0;
@@ -503,6 +552,7 @@
       updateStats();
 
       document.getElementById("spinBtn").disabled = true;
+      document.getElementById("resetBtn").disabled = true;
       document.getElementById("grid").classList.add("locked");
       document.getElementById("targetNameDisplay").textContent = "হুইল ঘুরছে...";
       renderWheelResult(null, "হুইল ঘুরছে, নাম নির্ধারিত হচ্ছে...");
@@ -542,12 +592,12 @@
     }
 
     function determineWinnerFromWheel() {
-      const sliceAngle = (2 * Math.PI) / 9;
+      const sliceAngle = (2 * Math.PI) / wheelFriends.length;
       const pointerAngle = (3 * Math.PI) / 2;
       let relativeAngle = (pointerAngle - currentAngle) % (2 * Math.PI);
       if (relativeAngle < 0) relativeAngle += 2 * Math.PI;
 
-      const selectedIndex = Math.floor(relativeAngle / sliceAngle) % 9;
+      const selectedIndex = Math.floor(relativeAngle / sliceAngle) % wheelFriends.length;
       targetFriend = wheelFriends[selectedIndex];
 
       renderWheelResult(targetFriend);
@@ -557,10 +607,10 @@
       statusEl.style.color = "#fde047";
       statusEl.textContent = `এবার নিচের কার্ডগুলো থেকে "${targetFriend.name}"-কে খুঁজে বের করুন!`;
 
-      renderCards(targetFriend.name);
+      renderCards(targetFriend);
       document.getElementById("grid").classList.remove("locked");
-      document.getElementById("spinBtn").disabled = false;
-      gameActive = true;
+      document.getElementById("resetBtn").disabled = false;
+      gameActive = true; // রাউন্ড শেষ না হওয়া পর্যন্ত স্পিন বন্ধ
     }
 
     function updateStats() {
@@ -569,57 +619,59 @@
       document.getElementById("scoreCount").textContent = score;
     }
 
-    function renderCards(targetName) {
+    function renderCards(target) {
       const grid = document.getElementById("grid");
-      grid.innerHTML = "";
+      grid.replaceChildren();
 
-      shuffledCards.forEach((item) => {
-        const isTarget = targetName && item.name === targetName;
-        const card = document.createElement("div");
+      shuffledCards.forEach((item, index) => {
+        const isTarget = item === target;
+        const card = document.createElement("button");
+        card.type = "button";
         card.className = "card";
+        card.disabled = !target;
+        card.setAttribute("aria-label", `কার্ড ${n2bn(index + 1)}`);
 
-        const fallbackImg = getFallbackImg(item.name);
-
-        card.innerHTML = `
-          <div class="card-inner">
-            <div class="face front">?</div>
-            <div class="face back ${isTarget ? "win" : "lose"}">
-              <img src="${item.img}" onerror="this.onerror=null; this.src='${fallbackImg}';" alt="${item.name}" />
-              <div class="name">${item.name}</div>
-              <div class="badge">${isTarget ? "পাওয়া গেছে!" : "ভুল বন্ধু"}</div>
-            </div>
-          </div>
-        `;
+        const inner = document.createElement("span");
+        inner.className = "card-inner";
+        const front = createDiv("face front", "?");
+        const back = createDiv(`face back ${isTarget ? "win" : "lose"}`, "");
+        back.append(
+          createFriendImage(item),
+          createDiv("name", item.name),
+          createDiv("badge", isTarget ? "পাওয়া গেছে!" : "ভুল বন্ধু")
+        );
+        inner.append(front, back);
+        card.append(inner);
 
         card.addEventListener("click", () => {
           if (!gameActive || card.classList.contains("flipped")) return;
 
           card.classList.add("flipped");
+          card.setAttribute("aria-label", item.name);
           attempts++;
 
           const statusEl = document.getElementById("status");
 
           if (isTarget) {
             score = calculateWinScore(attempts);
-            updateStats();
-            gameActive = false;
             statusEl.style.color = "#4ade80";
-            statusEl.textContent = `অভিনন্দন! ${attempts} নম্বর চেষ্টায় "${targetFriend.name}"-কে পেয়েছেন — স্কোর: ${score}!`;
-          } else if (attempts >= maxAttempts) {
-            score = 0;
-            updateStats();
-            gameActive = false;
-            statusEl.style.color = "#f87171";
-            statusEl.textContent = "৯টি চেষ্টাই শেষ হয়ে গেছে! স্কোর: 0";
+            statusEl.textContent = `অভিনন্দন! ${n2bn(attempts)} নম্বর চেষ্টায় "${target.name}"-কে পেয়েছেন — স্কোর: ${n2bn(score)}!`;
+            endRound();
           } else {
-            updateStats();
             statusEl.style.color = "#fbbf24";
-            statusEl.textContent = `এটি "${item.name}"। আপনাকে খুঁজতে হবে "${targetFriend.name}"-কে!`;
+            statusEl.textContent = `এটি "${item.name}"। আপনাকে খুঁজতে হবে "${target.name}"-কে!`;
           }
+          updateStats();
         });
 
         grid.appendChild(card);
       });
+    }
+
+    function endRound() {
+      gameActive = false;
+      document.getElementById("spinBtn").disabled = false;
+      document.querySelectorAll("#grid .card").forEach(c => { c.disabled = true; });
     }
 
     function resetRound() {
@@ -630,7 +682,7 @@
       score = 0;
       updateStats();
 
-      wheelFriends = buildNinePool(shuffle(allFriends));
+      wheelFriends = shuffle(allFriends).slice(0, maxAttempts);
       shuffledCards = shuffle(wheelFriends);
 
       renderWheelResult(null);
